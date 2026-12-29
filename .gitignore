@@ -1,0 +1,9 @@
+# Never commit personal data, backups, config, or secrets.
+*.db
+state/
+config.json
+local.json
+.env
+*backup*.json
+invoice-manager-backup.json
+__pycache__/
