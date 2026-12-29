@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>مدیریت فاکتور</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#17202a;--mut:#68707a;--acc:#0b7285;--acc2:#e6f4f7;--bad:#c92a2a;--ok:#2b8a3e;--line:#e3e7ec}
+*{box-sizing:border-box}body{margin:0;font-family:Tahoma,Arial,sans-serif;background:var(--bg);color:var(--ink);font-size:15px;line-height:1.7}
+header{background:var(--acc);color:#fff;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;z-index:5}
+header h1{font-size:18px;margin:0}main{max-width:900px;margin:0 auto;padding:14px}
+nav{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+nav button,.btn{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:8px 14px;cursor:pointer;font-family:inherit;font-size:14px}
+nav button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.btn.acc{background:var(--acc);color:#fff;border-color:var(--acc)}.btn.bad{color:var(--bad)}.btn.ok{color:var(--ok)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.stat b{font-size:19px;display:block}.stat span{color:var(--mut);font-size:13px}
+table{width:100%;border-collapse:collapse}td,th{padding:8px 6px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}
+.mut{color:var(--mut);font-size:13px}.mono{direction:ltr;unicode-bidi:embed;font-family:monospace}
+input,select,textarea{width:100%;padding:9px;border:1px solid var(--line);border-radius:9px;font-family:inherit;margin:4px 0 10px;background:#fff}
+label{font-size:13px;color:var(--mut)} .row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1;min-width:130px}
+.pill{display:inline-block;padding:1px 9px;border-radius:99px;font-size:12px;background:var(--acc2);color:var(--acc)}
+.pill.paid{background:#e6f4ea;color:var(--ok)}.pill.unpaid{background:#fdecec;color:var(--bad)}
+#toast{position:fixed;bottom:16px;right:16px;left:16px;max-width:420px;margin:auto;background:#17202a;color:#fff;padding:11px 14px;border-radius:11px;display:none;z-index:9;text-align:center}
+@media print{header,nav,.noprint{display:none}body{background:#fff}}
+</style>
+</head>
+<body>
+<header><h1>🧾 مدیریت فاکتور</h1><span id="who" class="mut" style="color:#d3eef4"></span></header>
+<main id="app"></main>
+<div id="toast"></div>
+<script>
+"use strict";
+var STORE_KEY="invoice_manager_v1";
+function uid(){return "id"+Date.now().toString(36)+Math.random().toString(36).slice(2,8)}
+function tracking(){var s="";for(var i=0;i<8;i++)s+=Math.floor(Math.random()*10);return s}
+function today(){return new Date().toISOString().slice(0,10)}
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
+function money(n){return Number(n||0).toLocaleString("fa-IR")}
+function defaultData(){return{
+ profile:{name:"",bank:"",sheba:"",card:"",phone:"",payNote:"لطفاً پس از واریز، رسید پرداختی را به شماره {phone} ارسال نمایید.",socials:{instagram:"",site:"",telegram:"",whatsapp:""}},
+ people:[],entries:[],accounts:[],transactions:[],invoices:[],cats:[],tafsils:[],
+ seq:1001,supervisionPercent:12,seededLedger:true,autoBackup:true}}
+function normalize(d){var b=defaultData();d=d&&typeof d==="object"?d:{};
+ ["people","entries","accounts","transactions","invoices","cats","tafsils"].forEach(function(k){if(!Array.isArray(d[k]))d[k]=[]});
+ d.profile=Object.assign(b.profile,d.profile||{});d.profile.socials=Object.assign(b.profile.socials,(d.profile||{}).socials||{});
+ if(d.seq==null)d.seq=1001;if(d.supervisionPercent==null)d.supervisionPercent=12;
+ // legacy cheques[] -> transactions
+ if(Array.isArray(d.cheques)){d.cheques.forEach(function(c){d.transactions.push(Object.assign({type:"cheque",status:"open",direction:"incoming",history:[]},c))});delete d.cheques}
+ return d}
+function load(){try{return normalize(JSON.parse(localStorage.getItem(STORE_KEY)||"null"))}catch(e){return defaultData()}}
+var db=load();
+function save(){localStorage.setItem(STORE_KEY,JSON.stringify(db))}
+function personName(id){var p=db.people.find(function(x){return x.id===id});return p?p.name:"—"}
+function invoiceTotals(v){var sub=(v.items||[]).reduce(function(s,i){return s+Number(i.amount||0)*Number(i.qty==null?1:i.qty)},0);
+ var sp=v.supervisionPercent!=null?Math.max(0,Math.min(100,Number(v.supervisionPercent)||0)):0;
+ var sup=Math.round(sub*sp/100);return{sub:sub,sup:sup,total:sub+sup}}
+function toast(m){var t=document.getElementById("toast");t.textContent=m;t.style.display="block";setTimeout(function(){t.style.display="none"},2600)}
+var view="dash";
+function nav(){var tabs=[["dash","داشبورد"],["invoices","فاکتورها"],["items","دریافتی/هزینه"],["cheques","چک‌ها"],["people","اشخاص"],["profile","تنظیمات"]];
+ return "<nav>"+tabs.map(function(t){return '<button class="'+(view===t[0]?"on":"")+'" onclick="go(\''+t[0]+'\')">'+t[1]+"</button>"}).join("")+"</nav>"}
+function go(v){view=v;render()}
+function render(){document.getElementById("who").textContent=db.profile.name||"";
+ var h=nav();
+ if(view==="dash")h+=vDash();else if(view==="invoices")h+=vInvoices();else if(view==="items")h+=vItems();
+ else if(view==="cheques")h+=vCheques();else if(view==="people")h+=vPeople();else h+=vProfile();
+ document.getElementById("app").innerHTML=h}
+function vDash(){var inc=db.entries.filter(function(e){return e.type==="income"}).reduce(function(s,e){return s+Number(e.amount||0)},0);
+ var exp=db.entries.filter(function(e){return e.type==="expense"}).reduce(function(s,e){return s+Number(e.amount||0)},0);
+ var unpaid=db.invoices.filter(function(v){return !v.paid});
+ var unpaidSum=unpaid.reduce(function(s,v){return s+invoiceTotals(v).total},0);
+ var soon=new Date(Date.now()+14*864e5).toISOString().slice(0,10);
+ var ch=db.transactions.filter(function(t){return t.type==="cheque"&&t.status!=="done"&&t.dueDate&&t.dueDate<=soon});
+ return '<div class="grid">'
+ +stat("جمع دریافتی",inc)+stat("جمع هزینه",exp)+stat("مانده حساب",inc-exp)+stat("فاکتور پرداخت‌نشده ("+unpaid.length+")",unpaidSum)
+ +'</div><div class="card"><b>چک‌های سررسید تا ۱۴ روز آینده</b>'+(ch.length?chequeTable(ch):'<p class="mut">چکی در راه نیست.</p>')+"</div>"
+ +'<div class="card"><b>آخرین فاکتورها</b>'+(db.invoices.length?invTable(db.invoices.slice(-5).reverse()):'<p class="mut">هنوز فاکتوری ثبت نشده.</p>')+"</div>"}
+function stat(l,v){return '<div class="card stat"><span>'+l+"</span><b>"+money(v)+' <small>ریال</small></b></div>'}
+function invTable(list){return "<table><tr><th>شماره</th><th>مشتری</th><th>مبلغ</th><th>وضعیت</th><th></th></tr>"+list.map(function(v){
+ return "<tr><td>"+money(v.number)+'<br><span class="mut mono">'+esc(v.tracking)+"</span></td><td>"+esc(personName(v.personId))+'<br><span class="mut">'+esc(v.date||"")+"</span></td><td>"+money(invoiceTotals(v).total)+'</td><td><span class="pill '+(v.paid?"paid":"unpaid")+'">'+(v.paid?"پرداخت‌شده":"پرداخت‌نشده")+'</span></td><td class="noprint">'
+ +'<button class="btn" onclick="payLink(\''+v.id+'\')">لینک پرداخت</button> '
+ +'<button class="btn ok" onclick="togglePaid(\''+v.id+'\')">'+(v.paid?"برگردان":"پرداخت شد")+"</button> "
+ +'<button class="btn bad" onclick="delInv(\''+v.id+'\')">حذف</button></td></tr>'}).join("")+"</table>"}
+function vInvoices(){var opts=db.people.map(function(p){return '<option value="'+p.id+'">'+esc(p.name)+"</option>"}).join("");
+ return '<div class="card"><b>فاکتور جدید</b><div class="row"><div><label>مشتری</label><select id="i-person">'+opts+'</select></div>'
+ +'<div><label>تاریخ</label><input id="i-date" type="date" value="'+today()+'"></div>'
+ +'<div><label>سررسید</label><input id="i-due" type="date"></div>'
+ +'<div><label>درصد نظارت ٪</label><input id="i-sup" type="number" value="'+esc(db.supervisionPercent)+'"></div></div>'
+ +'<label>اقلام (هر خط: شرح: مبلغ × تعداد)</label><textarea id="i-items" rows="4" placeholder="خدمات: 5000000&#10;متریال: 500000 × 2"></textarea>'
+ +'<label>توضیح</label><input id="i-note"><button class="btn acc" onclick="addInv()">ثبت فاکتور</button></div>'
+ +'<div class="card"><b>همه فاکتورها</b>'+(db.invoices.length?invTable(db.invoices.slice().reverse()):'<p class="mut">خالی است.</p>')+"</div>"}
+function parseItems(txt){return txt.split("\n").map(function(l){l=l.trim();if(!l)return null;
+ var m=l.match(/^(.+?)[:：]\s*([\d,٬]+)\s*(?:[×xX*]\s*([\d.]+))?$/);if(!m)return{title:l,amount:0,qty:1};
+ return{title:m[1].trim(),amount:Number(m[2].replace(/[,٬]/g,"")),qty:m[3]?Number(m[3]):1}}).filter(Boolean)}
+function addInv(){var items=parseItems(document.getElementById("i-items").value);
+ if(!items.length)return toast("حداقل یک قلم وارد کنید");
+ var inv={id:uid(),number:db.seq,tracking:tracking(),personId:document.getElementById("i-person").value||null,
+  date:document.getElementById("i-date").value||today(),dueDate:document.getElementById("i-due").value||"",
+  note:document.getElementById("i-note").value.trim(),items:items,paid:false,
+  supervisionPercent:Number(document.getElementById("i-sup").value)||0};
+ db.seq++;db.invoices.push(inv);save();render();toast("فاکتور "+inv.number+" ثبت شد. کد پیگیری: "+inv.tracking)}
+function togglePaid(id){var v=db.invoices.find(function(x){return x.id===id});if(v){v.paid=!v.paid;save();render()}}
+function delInv(id){if(confirm("این فاکتور حذف شود؟")){db.invoices=db.invoices.filter(function(x){return x.id!==id});save();render()}}
+function payPayload(v){var pr=db.profile;return{t:v.tracking,n:v.number||null,d:v.date,dd:v.dueDate||null,
+ p:personName(v.personId),items:v.items,pd:v.paid?1:0,sp:v.supervisionPercent!=null?Number(v.supervisionPercent):null,
+ note:v.note||"",pr:{name:pr.name||"",bank:pr.bank||"",sheba:pr.sheba||"",card:pr.card||"",phone:pr.phone||"",payNote:pr.payNote||""}}}
+function payLink(id){var v=db.invoices.find(function(x){return x.id===id});if(!v)return;
+ var enc=btoa(unescape(encodeURIComponent(JSON.stringify(payPayload(v)))));
+ var url=location.origin+location.pathname+"#pay="+enc;
+ if(navigator.clipboard)navigator.clipboard.writeText(url);
+ prompt("لینک پرداخت مشتری (کپی شد):",url)}
+function vItems(){var opts='<option value="">—</option>'+db.people.map(function(p){return '<option value="'+p.id+'">'+esc(p.name)+"</option>"}).join("");
+ var rows=db.entries.slice().reverse().map(function(e){return "<tr><td>"+(e.type==="income"?"🟢 دریافتی":"🔴 هزینه")+"</td><td>"+esc(e.title)+'<br><span class="mut">'+esc(personName(e.personId))+" · "+esc(e.date||"")+'</span></td><td>'+money(e.amount)+'</td><td class="noprint"><button class="btn bad" onclick="delEntry(\''+e.id+'\')">حذف</button></td></tr>'}).join("");
+ return '<div class="card"><b>ثبت دریافتی / هزینه</b><div class="row"><div><label>نوع</label><select id="e-type"><option value="income">دریافتی</option><option value="expense">هزینه</option></select></div>'
+ +'<div><label>شرح</label><input id="e-title"></div><div><label>مبلغ (ریال)</label><input id="e-amount" type="number"></div>'
+ +'<div><label>تاریخ</label><input id="e-date" type="date" value="'+today()+'"></div><div><label>شخص</label><select id="e-person">'+opts+'</select></div></div>'
+ +'<button class="btn acc" onclick="addEntry()">ثبت</button></div><div class="card"><table>'+(rows||'<tr><td class="mut">خالی است.</td></tr>')+"</table></div>"}
+function addEntry(){var a=Number(document.getElementById("e-amount").value);if(!a)return toast("مبلغ را وارد کنید");
+ db.entries.push({id:uid(),type:document.getElementById("e-type").value,title:document.getElementById("e-title").value.trim(),
+ amount:a,date:document.getElementById("e-date").value||today(),personId:document.getElementById("e-person").value||null,tracking:tracking()});
+ save();render();toast("ثبت شد")}
+function delEntry(id){db.entries=db.entries.filter(function(x){return x.id!==id});save();render()}
+function chequeTable(list){return "<table><tr><th>شماره</th><th>شخص</th><th>مبلغ</th><th>سررسید</th><th>وضعیت</th></tr>"+list.map(function(t){
+ return "<tr><td class='mono'>"+esc(t.number||"")+"</td><td>"+esc(personName(t.personId))+"</td><td>"+money(t.amount)+"</td><td>"+esc(t.dueDate||"")+"</td><td>"+esc(t.status||"open")+"</td></tr>"}).join("")+"</table>"}
+function vCheques(){var ch=db.transactions.filter(function(t){return t.type==="cheque"});
+ var opts='<option value="">—</option>'+db.people.map(function(p){return '<option value="'+p.id+'">'+esc(p.name)+"</option>"}).join("");
+ return '<div class="card"><b>چک جدید</b><div class="row"><div><label>شماره چک</label><input id="c-number"></div>'
+ +'<div><label>مبلغ</label><input id="c-amount" type="number"></div><div><label>سررسید</label><input id="c-due" type="date"></div>'
+ +'<div><label>بانک</label><input id="c-bank"></div><div><label>شخص</label><select id="c-person">'+opts+'</select></div></div>'
+ +'<button class="btn acc" onclick="addCheque()">ثبت چک</button></div><div class="card"><b>چک‌ها</b>'
+ +(ch.length?chequeTable(ch):'<p class="mut">چکی ثبت نشده.</p>')+"</div>"}
+function addCheque(){var a=Number(document.getElementById("c-amount").value);if(!a)return toast("مبلغ را وارد کنید");
+ db.transactions.push({id:uid(),type:"cheque",direction:"incoming",status:"open",history:[],
+ number:document.getElementById("c-number").value.trim(),amount:a,dueDate:document.getElementById("c-due").value,
+ bank:document.getElementById("c-bank").value.trim(),personId:document.getElementById("c-person").value||null,
+ date:today(),sayad:"",notes:"",accountId:null});save();render();toast("چک ثبت شد")}
+function vPeople(){var rows=db.people.map(function(p){return "<tr><td>"+esc(p.name)+'</td><td class="mono">'+esc(p.phone||"")+"</td><td>"+esc(p.role||"")+'</td><td class="noprint"><button class="btn bad" onclick="delPerson(\''+p.id+'\')">حذف</button></td></tr>'}).join("");
+ return '<div class="card"><b>شخص جدید</b><div class="row"><div><label>نام</label><input id="p-name"></div>'
+ +'<div><label>تلفن</label><input id="p-phone"></div><div><label>نقش</label><select id="p-role"><option value="employer">کارفرما/مشتری</option><option value="employee">کارمند</option><option value="other">سایر</option></select></div></div>'
+ +'<button class="btn acc" onclick="addPerson()">افزودن</button></div><div class="card"><table>'+(rows||'<tr><td class="mut">خالی است.</td></tr>')+"</table></div>"}
+function addPerson(){var n=document.getElementById("p-name").value.trim();if(!n)return toast("نام را وارد کنید");
+ db.people.push({id:uid(),name:n,phone:document.getElementById("p-phone").value.trim(),role:document.getElementById("p-role").value,address:"",nationalId:"",notes:""});
+ save();render();toast("افزوده شد")}
+function delPerson(id){db.people=db.people.filter(function(x){return x.id!==id});save();render()}
+function vProfile(){var p=db.profile;
+ function f(id,label,val){return '<div><label>'+label+'</label><input id="'+id+'" value="'+esc(val||"")+'"></div>'}
+ return '<div class="card"><b>پروفایل و اطلاعات پرداخت</b><div class="row">'
+ +f("pr-name","نام",p.name)+f("pr-phone","تلفن",p.phone)+f("pr-bank","بانک",p.bank)+'</div><div class="row">'
+ +f("pr-sheba","شماره شبا",p.sheba)+f("pr-card","شماره کارت",p.card)+f("pr-sup","درصد نظارت پیش‌فرض ٪",db.supervisionPercent)+"</div>"
+ +'<label>متن راهنمای پرداخت</label><textarea id="pr-note" rows="2">'+esc(p.payNote||"")+"</textarea>"
+ +'<button class="btn acc" onclick="saveProfile()">ذخیره</button></div>'
+ +'<div class="card"><b>پشتیبان و همگام‌سازی</b><p class="mut">داده‌ها فقط در همین مرورگر ذخیره می‌شوند. برای انتقال به ربات تلگرام یا برعکس، فایل JSON را خروجی بگیرید و در طرف دیگر وارد کنید.</p>'
+ +'<div class="row"><button class="btn" onclick="exportJSON()">⬇ خروجی JSON</button>'
+ +'<label class="btn" style="text-align:center">⬆ ورود JSON<input type="file" accept=".json,application/json" style="display:none" onchange="importJSON(this)"></label></div></div>'}
+function saveProfile(){db.profile.name=document.getElementById("pr-name").value.trim();
+ db.profile.phone=document.getElementById("pr-phone").value.trim();db.profile.bank=document.getElementById("pr-bank").value.trim();
+ db.profile.sheba=document.getElementById("pr-sheba").value.trim();db.profile.card=document.getElementById("pr-card").value.trim();
+ db.profile.payNote=document.getElementById("pr-note").value;db.supervisionPercent=Number(document.getElementById("pr-sup").value)||0;
+ save();render();toast("ذخیره شد")}
+function exportJSON(){var blob=new Blob([JSON.stringify(db,null,2)],{type:"application/json"});
+ var a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="invoice-manager-backup.json";a.click()}
+function importJSON(input){var file=input.files[0];if(!file)return;var r=new FileReader();
+ r.onload=function(){try{var d=JSON.parse(r.result);if(d&&d.data)d=d.data;db=normalize(d);save();render();toast("وارد شد ✅")}
+ catch(e){toast("فایل معتبر نیست")}};r.readAsText(file)}
+function renderPay(enc){var d;try{d=JSON.parse(decodeURIComponent(escape(atob(enc))))}catch(e){document.getElementById("app").innerHTML='<div class="card">لینک پرداخت معتبر نیست.</div>';return}
+ var v={items:d.items||[],supervisionPercent:d.sp};var tt=invoiceTotals(v);var pr=d.pr||{};
+ var note=String(pr.payNote||"").replace("{phone}",pr.phone||"…");
+ document.getElementById("app").innerHTML='<div class="card"><h2>صورتحساب '+(d.n?money(d.n):"")+'</h2>'
+ +'<p class="mut">مشتری: '+esc(d.p||"—")+' · تاریخ: '+esc(d.d||"")+(d.dd?" · سررسید: "+esc(d.dd):"")+' · کد پیگیری: <span class="mono">'+esc(d.t||"")+"</span></p>"
+ +"<table><tr><th>شرح</th><th>تعداد</th><th>مبلغ</th></tr>"+v.items.map(function(i){return "<tr><td>"+esc(i.title)+"</td><td>"+money(i.qty==null?1:i.qty)+"</td><td>"+money(Number(i.amount||0)*Number(i.qty==null?1:i.qty))+"</td></tr>"}).join("")
+ +(tt.sup?"<tr><td>مبلغ نظارت ("+money(d.sp)+"٪)</td><td></td><td>"+money(tt.sup)+"</td></tr>":"")
+ +"<tr><td><b>جمع قابل پرداخت</b></td><td></td><td><b>"+money(tt.total)+" ریال</b></td></tr></table>"
+ +(d.pd?'<p><span class="pill paid">پرداخت‌شده ✅</span></p>':"")
+ +"<hr><b>اطلاعات پرداخت</b><p>به نام: "+esc(pr.name||"—")+"<br>بانک: "+esc(pr.bank||"—")
+ +'<br>شماره شبا: <span class="mono">'+esc(pr.sheba||"—")+'</span><br>شماره کارت: <span class="mono">'+esc(pr.card||"—")+"</span></p>"
+ +"<p>"+esc(note)+'</p><button class="btn noprint" onclick="window.print()">🖨 چاپ</button></div>'}
+if(location.hash.indexOf("#pay=")===0){renderPay(location.hash.slice(5))}else{render()}
+window.addEventListener("hashchange",function(){if(location.hash.indexOf("#pay=")===0)renderPay(location.hash.slice(5));else render()});
+</script>
+</body>
+</html>
